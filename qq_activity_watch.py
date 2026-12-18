@@ -195,9 +195,11 @@ class Browser:
                 last = e
         raise RuntimeError(f"打不开浏览器（Edge/Chrome 都没成功）：{last}")
 
-    def page_cards(self, url, wait_text=None, scroll=True, js=None):
+    def page_cards(self, url, wait_text=None, scroll=True, js=None, capture=None):
         b = self.get()
         page = b.new_page(user_agent=UA, viewport={"width": 1440, "height": 900}, locale="zh-CN")
+        if capture is not None:
+            page.on("request", lambda r: capture.append(r.url) if "bt_get_watch_status" in r.url else None)
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
             if wait_text:
@@ -275,13 +277,15 @@ WEGAME_JS = r"""() => {
     const k = tag + title;
     if (!title || seen.has(k)) continue;
     seen.add(k);
-    out.push({tag, title, href: a ? a.href : ''});
+    const grp = e.closest('.gbanner-info-group');
+    const gi = grp ? [...document.querySelectorAll('.gbanner-info-group')].indexOf(grp) : -1;
+    out.push({tag, title, href: a ? a.href : '', gi});
   }
   for (const a of document.querySelectorAll('a[href*="wegame.com.cn/act/"]')) {
     const k = 'act' + a.href;
     if (seen.has(k)) continue;
     seen.add(k);
-    out.push({tag: '活动页', title: (a.innerText || a.title || '').trim().slice(0, 60), href: a.href});
+    out.push({tag: '活动页', title: (a.innerText || a.title || '').trim().slice(0, 60), href: a.href, gi: -1});
   }
   return out;
 }"""
@@ -289,9 +293,22 @@ WEGAME_JS = r"""() => {
 
 def fetch_wegame(cfg, ctx):
     store = "https://www.wegame.com.cn/store/"
-    cards = ctx["browser"].page_cards(store, wait_text="预约活动", js=WEGAME_JS)
+    reqs = []
+    cards = ctx["browser"].page_cards(store, wait_text="预约活动", js=WEGAME_JS, capture=reqs)
+    banner_ids = []   # 顶部轮播图对应的游戏 id（按轮播顺序），轮播图本身没有链接
+    for u in reqs:
+        try:
+            p = json.loads(urllib.parse.unquote(urllib.parse.urlsplit(u).query.split("p=", 1)[1]))
+            if "uid" not in p:
+                banner_ids = [str(x) for x in p.get("dst_list") or []]
+                break
+        except Exception:
+            pass
     items = []
     for c in cards:
+        gi = c.get("gi", -1)
+        if not c["href"] and 0 <= gi < len(banner_ids):
+            c["href"] = f"https://www.wegame.com.cn/store/{banner_ids[gi]}"
         title = c["title"] or c["href"].rstrip("/").rsplit("/", 1)[-1]
         key = (norm_url(c["href"]) + "|" if c["tag"] == "活动页" else "") + c["tag"] + "|" + title
         items.append({"id": "wg|" + key, "title": f"【{c['tag']}】{title}",
