@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - uses: actions/setup-python@v5
         with:
@@ -37,13 +39,16 @@ jobs:
       - name: 保存已推送记录
         if: always()
         run: |
+          cp 已推送记录.json /tmp/seen.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --quiet origin main
+          git checkout --quiet -B main origin/main
+          cp /tmp/seen.json 已推送记录.json
           git add 已推送记录.json
           if git diff --cached --quiet; then
             echo "记录没有变化"
           else
-            git commit -m "更新已推送记录"
-            git pull --rebase --quiet || true
-            git push
+            git commit --quiet -m "更新已推送记录"
+            git push origin HEAD:main
           fi
