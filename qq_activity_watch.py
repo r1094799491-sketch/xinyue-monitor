@@ -47,9 +47,12 @@ DEFAULT_CONFIG = {
         "QQ游戏中心 福利 活动",
         "WeGame 福利 活动",
         "心悦俱乐部 活动",
+        "腾讯游戏 福利 活动",
+        "腾讯 免费领 Q币",
+        "腾讯游戏 送Q币",
     ],
     "news_max_age_hours": 48,      # 只推送最近这么多小时内的新闻
-    "news_title_must_have": ["Q币", "QQ会员", "超级会员", "QQ游戏", "心悦", "WeGame", "腾讯游戏"],  # 标题至少含其中一个词才推送
+    "news_title_must_have": ["Q币", "QQ会员", "超级会员", "QQ游戏", "心悦", "WeGame", "腾讯游戏", "腾讯"],  # 标题至少含其中一个词才推送
     "extra_pages": [
         # 例子：{"name": "某个活动合集页", "url": "https://......"}
     ],
@@ -78,6 +81,9 @@ def load_config():
             log(f"config.json 格式有误，先用默认设置：{e}")
     else:
         CONFIG_FILE.write_text(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
+    for k in ("news_keywords", "news_title_must_have"):     # 旧 config.json 里没有的新默认词也补上
+        cur = cfg.get(k) or []
+        cfg[k] = list(cur) + [w for w in DEFAULT_CONFIG[k] if w not in cur]
     if os.environ.get("PUSHPLUS_TOKEN"):
         cfg["pushplus_token"] = os.environ["PUSHPLUS_TOKEN"].strip()
     return cfg
@@ -304,12 +310,23 @@ def fetch_wegame(cfg, ctx):
             tag = "最新活动" if pid == WEGAME_LATEST_POS else "首页推荐"
             when = (t.get("begin_time") or "")[:10]
             key = (norm_url(link.get("url")) if link.get("url") else f"game{gid}") + "|" + re.sub(r"\s+", "", desc)[:40]
-            items.append({"id": "wg2|" + key, "title": f"【{tag}】{title}"[:120],
+            items.append({"id": "wg2|" + key, "title": title[:120],
                           "desc": (f"上架：{when}" if tag == "最新活动" and when else ""),
-                          "url": url or "https://www.wegame.com.cn/store", "src": "WeGame"})
+                          "url": url or "https://www.wegame.com.cn/store", "src": f"WeGame · {tag}"})
     if not items:
         raise RuntimeError("WeGame 活动接口没有返回任何活动，可能接口变了")
     return items
+
+
+NEWS_CHANNELS = [("Q币", "Q币活动"), ("会员", "QQ会员"), ("QQ游戏", "QQ游戏中心"),
+                 ("WeGame", "WeGame"), ("心悦", "心悦俱乐部"), ("腾讯", "腾讯游戏")]
+
+
+def news_channel(kw):
+    for w, ch in NEWS_CHANNELS:
+        if w in kw:
+            return ch
+    return "腾讯/QQ"
 
 
 # ---------------------------------------------------------------- 来源 3：新闻关键词（QQ会员 / Q币 / QQ游戏中心）
@@ -341,7 +358,8 @@ def fetch_news(cfg, ctx):
                 continue
             real = link
             items.append({"id": "news|" + re.sub(r"\s+", "", title)[:60], "title": title,
-                          "desc": f"关键词：{kw}", "url": real, "src": "新闻"})
+                          "desc": f"新闻来源：{(it.findtext('source') or '未知').strip()}　搜索词：{kw}", "url": real,
+                          "src": f"新闻 · {news_channel(kw)}"})
         time.sleep(1.5)
     if ok == 0:
         raise RuntimeError("新闻搜索全部失败（可能网络问题）")
@@ -427,17 +445,23 @@ def run_once(cfg, seen, ctx, fails):
 
     if new_items:
         for it in new_items:
+            it["qb"] = "Q币" in (it["title"] + it.get("desc", ""))
+        new_items.sort(key=lambda it: not it["qb"])          # 有 Q币 的排最前
+        for it in new_items:
             log(f"★ 新活动 [{it['src']}] {it['title']}  {it['url']}")
         rows = "".join(
-            f"<p><b>[{esc(it['src'])}]</b> {esc(it['title'])}"
+            f"<p>{'💰 ' if it['qb'] else ''}<b>{esc(it['title'])}</b>"
+            + f"<br>渠道：{esc(it['src'])}"
             + (f"<br><span style='color:#888'>{esc(it['desc'])}</span>" if it['desc'] else "")
             + (f"<br><a href=\"{esc(it['url'])}\">打开活动</a>" if it['url'] else "") + "</p>"
             for it in new_items[:30])
         if len(new_items) > 30:
             rows += f"<p>……还有 {len(new_items) - 30} 个，见运行日志</p>"
-        first_title = new_items[0]["title"][:30]
-        title = (f"新活动：{first_title}" if len(new_items) == 1
-                 else f"{len(new_items)} 个新活动：{first_title}…")
+        f0 = new_items[0]
+        ch = f0["src"].split(" · ")[0].replace("新闻", f0["src"].split(" · ")[-1])
+        first_title = ("💰" if f0["qb"] else "") + f"[{ch}] " + f0["title"][:28]
+        title = (f"新活动 {first_title}" if len(new_items) == 1
+                 else f"{len(new_items)} 个新活动 {first_title}…")
         push(cfg, title, rows)
 
 
